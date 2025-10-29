@@ -51,10 +51,13 @@ def calc_participation_rate(client_participation_history, window_size):
         float: Participation rate [0, 1].
     """
     if len(client_participation_history) == 0:
-        return 0.0  # No history yet
+        return 1.0  # No history yet -> assume full availability
 
-    # 只用最近 window_size 条，防止外部传入全历史 list
-    seq = list(client_participation_history)[-window_size:]
+    # 只用最近 window_size 条，过滤掉 None（表示未被选中）
+    seq = [v for v in list(client_participation_history)[-window_size:] if v is not None]
+    if not seq:
+        return 1.0  # 最近窗口内没有被选中过，不作惩罚
+
     return float(np.mean(seq))
 
 
