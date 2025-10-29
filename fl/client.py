@@ -25,6 +25,9 @@ class Client:
         # behavior_model 是一个像 HonestBehavior, LazyTraining 等的实例
         self.behavior_model = behavior_model
 
+        # 记录最近一次实际执行的本地 epoch 数，供服务器判定是否真正参与
+        self.last_effective_epochs = 0
+
         if config.OPTIMIZER == 'sgd':
             self.optimizer = optim.SGD(self.model.parameters(), lr=learning_rate, momentum=0.9)
         elif config.OPTIMIZER == 'adam':
@@ -44,10 +47,11 @@ class Client:
 
         # (更新) 根据行为模型获取 *实际* 执行的训练轮数
         effective_epochs = self.behavior_model.get_effective_epochs(local_epochs, round_num)
+        self.last_effective_epochs = effective_epochs
 
         if effective_epochs == 0:
             # (新) 如果训练0轮 (例如 'IntermittentParticipation')，直接跳过
-            return
+            return 0
 
         self.model.train()
         for epoch in range(effective_epochs):
@@ -58,6 +62,8 @@ class Client:
                 self.criterion,
                 self.device
             )
+
+        return effective_epochs
 
     def get_update(self, global_model_state):
         """

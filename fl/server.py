@@ -63,10 +63,6 @@ class Server:
 
         selected_clients = [self.clients[i] for i in selected_ids]
 
-        # (新) 更新参与历史
-        for i in range(len(self.clients)):
-            self.participation_history[i].append(1 if i in selected_ids else 0)
-
         return selected_clients
 
     def train_round(self, round_num, local_epochs):
@@ -75,6 +71,7 @@ class Server:
         """
         # 1) 选人
         selected_clients = self.select_clients(round_num)
+        selected_ids = [client.client_id for client in selected_clients]
 
         # 2) 广播全局模型
         global_state = self.global_model.state_dict()
@@ -82,11 +79,30 @@ class Server:
         # 3) 客户端本地训练 & 收集更新
         updates = OrderedDict()
         client_data_sizes = {}
+        actual_participation = {}
         for client in selected_clients:
-            client.train_local(global_state, local_epochs, round_num)
-            if client.behavior_model.get_effective_epochs(local_epochs, round_num) > 0:
+            effective_epochs = client.train_local(global_state, local_epochs, round_num)
+            participated = effective_epochs is not None and effective_epochs > 0
+            actual_participation[client.client_id] = participated
+            if participated:
                 updates[client.client_id] = client.get_update(global_state)
                 client_data_sizes[client.client_id] = client.get_data_size()
+
+        # (新) 根据真实参与情况更新参与历史：仅真实提交更新的记为 1
+        participated_ids = {cid for cid, flag in actual_participation.items() if flag}
+        selected_id_set = set(selected_ids)
+        participants_list = [cid for cid in selected_ids if cid in participated_ids]
+
+        # 仅对被选中的客户端记录 0/1，未被选中的记为 None，避免把“未抽中”误判为缺席
+        for cid in selected_id_set:
+            if cid in participated_ids:
+                self.participation_history[cid].append(1)
+            else:
+                self.participation_history[cid].append(0)
+
+        non_selected_ids = set(range(len(self.clients))) - selected_id_set
+        for cid in non_selected_ids:
+            self.participation_history[cid].append(None)
 
         if not updates:
             print(f"警告: 第 {round_num} 轮没有收到任何有效更新。跳过聚合。")
@@ -96,7 +112,7 @@ class Server:
                 'loss': loss,
                 'reputations': self.rep_manager.get_all_reputations(),
                 'rewards': {},
-                'participants': [c.client_id for c in selected_clients]
+                'participants': participants_list
             }
 
         # === 对齐(8)：冻结 r^t，用 r^t 计算本轮权重 φ^t ===
@@ -118,7 +134,7 @@ class Server:
                 'loss': loss,
                 'reputations': self.rep_manager.get_all_reputations(),
                 'rewards': {},
-                'participants': [c.client_id for c in selected_clients]
+                'participants': participants_list
             }
 
         # 6) 聚合并更新全局模型（φ^t）
@@ -130,13 +146,15 @@ class Server:
             updates=updates,
             global_delta=global_delta,
             participation_history=self.participation_history,
-            round_num=round_num
+            round_num=round_num,
+            selected_client_ids=selected_ids
         )  # r^{t+1}
 
         # === 先按公式(9) 用 r^t 计算“原始奖励”，不做阈下清零 ===
         rewards_raw = self.inc_manager.calculate_rewards(
             reputations_for_weight,  # r^t
-            self.rep_manager.get_last_alignments()  # alpha^t（本轮评估缓存）
+            self.rep_manager.get_last_alignments(),  # alpha^t（本轮评估缓存）
+            eligible_client_ids=participated_ids
         )
 
         # === 惩罚放在 r^{t+1} 之后：阈下清零（可开关） ===
@@ -156,7 +174,7 @@ class Server:
             'loss': loss,
             'reputations': current_reputations,  # 返回 r^{t+1}
             'rewards': rewards,  # 本轮奖励（按 r^t·alpha^t；阈下清零已基于 r^{t+1}）
-            'participants': [c.client_id for c in selected_clients]
+            'participants': participants_list
         }
 
     def update_global_model(self, global_delta):
